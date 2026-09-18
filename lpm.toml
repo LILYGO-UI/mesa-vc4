@@ -1,0 +1,12 @@
+schema_version = 1
+
+[project]
+kind = "runtime"
+package = "lilygo-ui-mesa-vc4"
+
+# Package version, architecture and source pins remain in tools/mesa_vc4.py.
+[build]
+backend = "script"
+package_dir = "dist"
+test_command = ["{python}", "tools/lpm-workflow.py", "test", "--report", "{report}"]
+pack_command = ["{python}", "tools/lpm-workflow.py", "pack", "--output-dir", "{output}"]
