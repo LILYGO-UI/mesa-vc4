@@ -60,8 +60,18 @@ Ninja，也可以在机器配置中指定这些工具和 Bison 3 的路径。
 `lpm pack --output /path/to/packages` 可指定产物目录。已有同名产物不会覆盖；
 重新打包时选择新的输出目录，正式更改包内容时递增打包修订号。
 `lpm deploy` 上传已有 DEB 并通过 `dpkg` 安装，目标板须预先满足依赖。
-私有库的服务启用仍由产品配置负责。运行库不提供模拟器，当前不支持
-`lpm start/stop` 或应用商店的 `metadata/publish/unpublish` 流程。
+运行库不提供模拟器，因此不支持 `lpm start/stop`；它支持 runtime 的元数据和
+发布流程。先完成本地打包并核对生成的 `.release.json` 与 `.sha256`，然后可提交
+到 `packages`：
+
+```sh
+lpm metadata --format publish-json
+lpm publish --runtime dist/lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb
+```
+
+发布命令会把 runtime 记录提交到 `runtimes/lilygo-ui-mesa-vc4/` 并创建审核用的
+Pull Request；它需要已登录 GitHub 的 LPM、可访问 GitHub API 的网络和创建 Fork/PR
+所需的权限。私有库的服务启用仍由产品配置负责。
 
 ## 系统镜像
 
