@@ -2,6 +2,7 @@
 """Run the VC4 repository's local test and package workflows for LPM."""
 
 import argparse
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -12,6 +13,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from mesa_vc4 import ARCHITECTURE, PACKAGE, PACKAGE_VERSION
+from vc4_bootstrap import build_python, find_python
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL_KEYS = ("python", "meson", "ninja", "bison", "cc", "cxx", "ar", "strip",
@@ -82,7 +84,7 @@ class JUnitResult(unittest.TextTestResult):
 
 def run_tests(report):
     if sys.version_info < (3, 12):
-        raise ValueError("VC4 tests require Python >= 3.12; install LPM with a Python 3.12+ interpreter")
+        return subprocess.call([find_python(ROOT), __file__, "test", "--report", report])
     suite = unittest.TestLoader().discover(str(ROOT / "tests"))
     if suite.countTestCases() == 0:
         raise ValueError(f"No tests found under {ROOT / 'tests'}")
@@ -104,8 +106,8 @@ def run_tests(report):
 
 def read_build_config():
     path = ROOT / ".lpm" / "vc4.toml"
-    if not path.is_file():
-        raise ValueError("Missing .lpm/vc4.toml; copy config/vc4.example.toml and set sysroot")
+    if not path.exists() and not path.is_symlink():
+        return {}
     with path.open("rb") as stream:
         config = tomllib.load(stream)
     unknown = set(config) - set(TOOL_KEYS + PATH_KEYS + ("jobs",))
@@ -114,8 +116,6 @@ def read_build_config():
     for key in TOOL_KEYS + PATH_KEYS:
         if key in config and (not isinstance(config[key], str) or not config[key].strip()):
             raise ValueError(f"{key} must be a non-empty string in .lpm/vc4.toml")
-    if not config.get("sysroot"):
-        raise ValueError("Set sysroot in .lpm/vc4.toml to an AArch64 sysroot with libdrm-dev and zlib1g-dev")
     jobs = config.get("jobs")
     if jobs is not None and (type(jobs) is not int or jobs < 1):
         raise ValueError("jobs must be a positive integer in .lpm/vc4.toml")
@@ -133,16 +133,30 @@ def tool_argument(value):
 
 def pack(output_dir):
     config = read_build_config()
-    python = config.get("python")
-    if python is None:
-        venv_python = ROOT / ".venv" / "bin" / "python"
-        python = str(venv_python) if venv_python.is_file() else sys.executable
-    python = tool_argument(python)
+    output = output_dir / f"{PACKAGE}_{PACKAGE_VERSION}_{ARCHITECTURE}.deb"
+    cache = ROOT / ".cache"
+    cache.mkdir(exist_ok=True)
+    # Both the managed dependencies and the Meson work tree are shared by packs.
+    with (cache / "vc4.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for suffix in (".deb", ".elf.txt", ".manifest.json", ".release.json", ".sha256"):
+            path = output.with_suffix(suffix)
+            if path.exists() or path.is_symlink():
+                raise ValueError(f"Output exists: {path}; choose a new directory with lpm pack --output DIR")
+        return run_build(config, cache, output)
+
+
+def run_build(config, cache, output):
+    python = tool_argument(config["python"]) if "python" in config else build_python(ROOT, cache)
     python_dir = Path(python).parent
+    # Meson remembers compiler flags and SDK paths from the first configuration.
+    # Do not reuse a previous custom (in particular .lpm-based) build for CM0.
+    default_work = "build/mesa-vc4" if "sysroot" in config else "build/mesa-vc4/cm0"
     command = [python, str(ROOT / "tools" / "build-mesa-vc4.py"),
-               "--sysroot", local_path(config["sysroot"]),
-               "--work-dir", local_path(config.get("work_dir", "build/mesa-vc4")),
-               "--output", str(output_dir / f"{PACKAGE}_{PACKAGE_VERSION}_{ARCHITECTURE}.deb")]
+               "--cache-dir", str(cache), "--work-dir", local_path(config.get("work_dir", default_work)),
+               "--output", str(output)]
+    if "sysroot" in config:
+        command.extend(["--sysroot", local_path(config["sysroot"])])
     if "source_archive" in config:
         command.extend(["--source-archive", local_path(config["source_archive"])])
     for key in TOOL_KEYS:
@@ -165,14 +179,14 @@ def main(argv=None):
     subcommands = parser.add_subparsers(dest="command", required=True)
     tests = subcommands.add_parser("test", help="Run repository unittests and write JUnit XML")
     tests.add_argument("--report", type=Path, required=True)
-    packages = subcommands.add_parser("pack", help="Build and package using .lpm/vc4.toml")
+    packages = subcommands.add_parser("pack", help="Build for CM0 with optional .lpm/vc4.toml overrides")
     packages.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "test":
             return run_tests(args.report.resolve())
         return pack(args.output_dir.resolve())
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"vc4-workflow: {error}", file=sys.stderr)
         return 2
 

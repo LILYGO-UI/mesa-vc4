@@ -13,7 +13,7 @@ The DEB supplies only userspace libraries.
 ## Lock and collect packages
 
 Build or package the runtime following [build.md](build.md). Select the
-resulting `lilygo-ui-mesa-vc4_26.2.0-2_arm64.release.json` and commit it to the
+resulting `lilygo-ui-mesa-vc4_0.1.0_arm64.release.json` and commit it to the
 image repository. It records the exact DEB filename, package/version,
 architecture, size, SHA-256 and source provenance. Keep the matching DEB in
 an artifact directory or download it from a release location controlled by
@@ -23,9 +23,9 @@ There is no assumed GitHub repository or release URL. For a local build:
 
 ```sh
 mkdir -p stage-lilygo-ui/00-packages/files
-cp /path/to/packages/lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb \
+cp /path/to/packages/lilygo-ui-mesa-vc4_0.1.0_arm64.deb \
   stage-lilygo-ui/00-packages/files/
-cp /path/to/packages/lilygo-ui-mesa-vc4_26.2.0-2_arm64.release.json \
+cp /path/to/packages/lilygo-ui-mesa-vc4_0.1.0_arm64.release.json \
   stage-lilygo-ui/00-packages/files/
 ```
 
@@ -76,7 +76,7 @@ Create executable `stage-lilygo-ui/00-packages/00-run.sh`:
 #!/bin/bash -e
 
 package_files="${SUB_STAGE_DIR}/files"
-package_name="lilygo-ui-mesa-vc4_26.2.0-2_arm64"
+package_name="lilygo-ui-mesa-vc4_0.1.0_arm64"
 
 # Validate the lock and artifact on the pi-gen host before copying to rootfs.
 python3 - "${package_files}" "${package_name}" <<'PY'
@@ -91,7 +91,7 @@ lock = json.loads((directory / f"{stem}.release.json").read_text())
 expected = {
     "schema_version": 1,
     "package": "lilygo-ui-mesa-vc4",
-    "version": "26.2.0-2",
+    "version": "0.1.0",
     "architecture": "arm64",
     "file": f"{stem}.deb",
 }
@@ -120,8 +120,8 @@ install -m 0644 "${package_files}/${package_name}.deb" \
 
 on_chroot <<'CHROOT'
 apt-get update
-apt-get install -y /var/tmp/lilygo-debs/lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb
-rm /var/tmp/lilygo-debs/lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb
+apt-get install -y /var/tmp/lilygo-debs/lilygo-ui-mesa-vc4_0.1.0_arm64.deb
+rm /var/tmp/lilygo-debs/lilygo-ui-mesa-vc4_0.1.0_arm64.deb
 rmdir /var/tmp/lilygo-debs
 CHROOT
 ```

@@ -3,8 +3,9 @@ schema_version = 1
 [project]
 kind = "runtime"
 package = "lilygo-ui-mesa-vc4"
+version = "0.1.0"
 
-# Package version, architecture and source pins remain in tools/mesa_vc4.py.
+# Upstream Mesa source and library versions are independent of the package version.
 [build]
 backend = "script"
 package_dir = "dist"

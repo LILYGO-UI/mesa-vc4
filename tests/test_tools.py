@@ -17,11 +17,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
+import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_VERSION = tomllib.loads((ROOT / "lpm.toml").read_text())["project"]["version"]
 TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 
@@ -58,7 +61,7 @@ class PackageTests(unittest.TestCase):
         self.archive = self.root / "mesa.tar.xz"
         self.archive.write_bytes(b"fixture source archive\n")
         self.archive_hash = hashlib.sha256(self.archive.read_bytes()).hexdigest()
-        self.output = self.root / "release/lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb"
+        self.output = self.root / f"release/lilygo-ui-mesa-vc4_{PACKAGE_VERSION}_arm64.deb"
         for name in package_tool.REQUIRED:
             path = self.lib / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,7 +204,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), contents, "Packaging must not strip or modify the input stage")
         control = self.packaged_files["DEBIAN/control"].decode()
         self.assertIn("Package: lilygo-ui-mesa-vc4\n", control)
-        self.assertIn("Version: 26.2.0-2\n", control)
+        self.assertIn(f"Version: {PACKAGE_VERSION}\n", control)
         self.assertIn("Architecture: arm64\n", control)
         self.assertIn("libc6 (>= 2.39)", control)
         self.assertIn("libstdc++6 (>= 14)", control)
@@ -215,6 +218,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn("generated/generated.c", notices)
         packaged_script = next(name for name in self.packaged_files if name.endswith("/package-mesa-vc4.py"))
         self.assertIn(str(Path(packaged_script).with_name("mesa_vc4.py")), self.packaged_files)
+        self.assertIn(doc_prefix + "tools/vc4_bootstrap.py", self.packaged_files)
         self.assertEqual(self.packaged_links["usr/lib/lilygo-ui/mesa-vc4/lib/libgbm.so.1"], "libgbm.so.1.0.0")
         self.assertFalse(any("pkgconfig" in name or name.endswith(".a") for name in self.packaged_files))
         self.assertFalse(any(name.startswith("etc/") or name.startswith("usr/lib/systemd/") for name in self.packaged_files))
@@ -225,7 +229,7 @@ class PackageTests(unittest.TestCase):
         release = json.loads(self.output.with_suffix(".release.json").read_text())
         self.assertEqual(release["schema_version"], 1)
         self.assertEqual(release["package"], "lilygo-ui-mesa-vc4")
-        self.assertEqual(release["version"], "26.2.0-2")
+        self.assertEqual(release["version"], PACKAGE_VERSION)
         self.assertEqual(release["architecture"], "arm64")
         self.assertEqual(release["file"], self.output.name)
         self.assertEqual(release["size"], self.output.stat().st_size)
@@ -244,6 +248,7 @@ class BuildTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.sdk = self.root / "sysroot"
         for name in ("usr/include/zlib.h", "usr/include/zconf.h",
+                     "usr/lib/aarch64-linux-gnu/libdrm.so", "usr/lib/aarch64-linux-gnu/libz.so",
                      "usr/lib/aarch64-linux-gnu/pkgconfig/libdrm.pc",
                      "usr/lib/aarch64-linux-gnu/pkgconfig/zlib.pc"):
             path = self.sdk / name
@@ -267,9 +272,10 @@ class BuildTests(unittest.TestCase):
             stack.enter_context(patch.object(sys, "argv", argv))
             stack.enter_context(patch.object(build_tool, "tool", side_effect=lambda name:
                                            name if Path(name).is_absolute() else f"/fixture/{name}"))
+            stack.enter_context(patch.object(build_tool.shutil, "which", side_effect=lambda name: name))
             stack.enter_context(patch.object(build_tool.subprocess, "check_output", return_value="bison (GNU Bison) 3.8.2\n"))
             run = stack.enter_context(patch.object(build_tool.subprocess, "run"))
-            stack.enter_context(patch.object(build_tool.urllib.request, "urlopen", side_effect=AssertionError("Unexpected network access")))
+            stack.enter_context(patch.object(urllib.request, "urlopen", side_effect=AssertionError("Unexpected network access")))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             if verified_archive:
                 stack.enter_context(patch.object(build_tool, "SOURCE_SHA256", self.archive_hash))
@@ -280,6 +286,23 @@ class BuildTests(unittest.TestCase):
         with self.invocation("--configure-only"), self.assertRaisesRegex(ValueError, "outside.*sysroot"):
             build_tool.main()
         self.assertFalse(self.work.exists())
+
+    def test_incomplete_custom_sysroot_does_not_fall_back_to_cm0(self):
+        missing = self.sdk / "usr/include/zlib.h"
+        missing.unlink()
+        with self.invocation("--cache-dir", str(self.root / ".cache")) as run, \
+                self.assertRaisesRegex(ValueError, "Incomplete sysroot.*zlib.h"):
+            build_tool.main()
+        self.assertFalse(run.called)
+        self.assertFalse(missing.exists())
+
+    def test_macos_skips_old_bison_but_respects_explicit_choice(self):
+        with patch.object(sys, "platform", "darwin"), patch.object(build_tool.shutil, "which", side_effect=lambda n: n), \
+                patch.object(build_tool.subprocess, "check_output", side_effect=["bison 2.3", "bison 3.8", "bison 2.3"]):
+            path, _ = build_tool.select_bison(None)
+            self.assertEqual(path, "/opt/homebrew/opt/bison/bin/bison")
+            with self.assertRaisesRegex(ValueError, "Bison >= 3"):
+                build_tool.select_bison("/custom/bison")
 
     def test_source_hash_failure_stops_before_extract_or_configure(self):
         with self.invocation("--configure-only", verified_archive=False) as run:
@@ -296,7 +319,7 @@ class BuildTests(unittest.TestCase):
             build_tool.main()
         self.assertEqual((source / "local-edit.c").read_text(), "preserve user source edit\n")
 
-    def test_default_output_uses_debian_package_revision(self):
+    def test_default_output_uses_lpm_package_version(self):
         with self.invocation() as run:
             build_tool.main()
         packaging = [call.args[0] for call in run.call_args_list
@@ -304,7 +327,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(len(packaging), 1)
         command = packaging[0]
         self.assertEqual(Path(command[command.index("--output") + 1]).name,
-                         "lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb")
+                         f"lilygo-ui-mesa-vc4_{PACKAGE_VERSION}_arm64.deb")
         self.assertEqual(command[command.index("--source-archive") + 1], str(self.archive.resolve()))
 
     def test_selected_bison_is_used_by_meson_and_build_subprocesses(self):

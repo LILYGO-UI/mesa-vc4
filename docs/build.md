@@ -16,10 +16,12 @@ file size alone is not a measure of physical memory use or UI latency.
 
 ## Source and build profile
 
-The build uses unmodified upstream Mesa **26.2.0**. The Debian package version
-is **26.2.0-2**: `-1` is a packaging revision, while upstream source and library
-versions remain `26.2.0`. The single configuration source is
-[`tools/mesa_vc4.py`](../tools/mesa_vc4.py). The pinned source is:
+The build uses unmodified upstream Mesa **26.2.0**. Set the independent Debian
+package version in [`lpm.toml`](../lpm.toml) (`project.version`, one digit per
+component). The source and library versions in
+[`tools/mesa_vc4.py`](../tools/mesa_vc4.py) remain unchanged when packaging
+changes. All `x.x.x` versions sort below the old `26.2.0-2` package. Do not
+rely on automatic upgrades from that series. The pinned source is:
 
 ```text
 https://archive.mesa3d.org/mesa-26.2.0.tar.xz
@@ -51,7 +53,51 @@ not a general desktop graphics stack or a video-codec implementation.
 SONAME and unversioned loader symlinks are included. This GLES-only Mesa 26.2
 build emits no separate `libglapi` or legacy `lib/dri` directory.
 
-## Host and sysroot requirements
+## Build with LPM
+
+Use an LPM with the `runtime` project kind and `script` backend. From a fresh
+checkout on Linux or macOS, run `lpm pack`. There is no required machine
+configuration, adjacent checkout or prebuilt sysroot. The host needs:
+
+- Python 3.12+ with `venv` and either `uv` or `pip` (LPM itself may use 3.11);
+- Flex, Bison 3+, native C/C++ compilers and `pkg-config`;
+- AArch64 Linux GCC, G++, `ar`, `strip`, `readelf` and host `dpkg-deb`.
+
+The first build needs internet access. The workflow uses a ready project
+`.venv` if available. Otherwise it creates `.cache/venv` and installs the
+versions in `requirements-build.txt` using `uv pip` or the venv's `pip`.
+It never installs packages into the LPM or global Python environment. On macOS
+it also checks Homebrew's Apple Silicon and Intel Bison paths if `bison` on
+PATH is missing or too old.
+
+[`vc4_bootstrap.py`](../tools/vc4_bootstrap.py) pins the CM0 SDK release and
+the matching Debian snapshot of `zlib1g-dev`. It verifies both SHA-256 hashes
+before extracting them into a private sysroot with `dpkg-deb -x` for the
+development package. No Debian package is installed. For an offline build,
+keep the prepared cache, or provide a ready `.venv` plus these archives:
+
+```text
+.cache/cm0-bsp/0.1.0/cm0_sdk.tar.gz
+.cache/cm0-bsp/0.1.0/zlib1g-dev_1.3.dfsg+really1.3.1-1+b1_arm64.deb
+.cache/mesa/mesa-26.2.0.tar.xz
+```
+
+The managed sysroot is `.cache/cm0-bsp/0.1.0/sysroot`. The default CM0 build
+uses `build/mesa-vc4/cm0` so that an older Meson configuration pointing into
+`.lpm` is not reused. The previous `build/mesa-vc4/mesa-26.2.0.tar.xz` is
+imported after verification if available. Deleting `.lpm` or `build` does not
+remove the cache. A fresh cache can be populated online. Outputs under `dist/`
+are never overwritten: use `lpm pack --output dist/rebuild` for another run.
+
+Only create `.lpm/vc4.toml` for overrides (see the
+[example](../config/vc4.example.toml)). All keys are optional; paths are
+repository-relative unless absolute. An explicit `python` must be provisioned
+by the caller. An explicit `sysroot` bypasses BSP and zlib preparation and
+uses `build/mesa-vc4` by default. Use a separate `work_dir` when changing a
+custom toolchain or sysroot. `source_archive` overrides the Mesa download but
+not the checksum. `lpm test` runs offline and requires no build dependencies.
+
+## Manual build requirements
 
 Use Linux or macOS with:
 
@@ -79,7 +125,7 @@ headers. The build reads the supplied sysroot without changing it. Missing
 development files produce an error; prepare an isolated sysroot copy first if
 the BSP needs supplementation.
 
-## Build from this repository
+## Build without LPM
 
 From the `lilygo-ui-mesa-vc4` repository root:
 
@@ -105,7 +151,7 @@ tool with a matching archive marker can be reused. Existing package outputs
 are never replaced; use a new `--output` for another package candidate.
 
 The default output is
-`WORK_DIR/lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb`.
+`WORK_DIR/lilygo-ui-mesa-vc4_0.1.0_arm64.deb` for package version `0.1.0`.
 No board connection is needed. No service is stopped or started by either tool.
 
 ## Package an existing staged build
@@ -119,7 +165,7 @@ python3 tools/package-mesa-vc4.py \
   --source /path/to/mesa-vc4-work/mesa-26.2.0 \
   --build-dir /path/to/mesa-vc4-work/build \
   --source-archive /path/to/mesa-vc4-work/mesa-26.2.0.tar.xz \
-  --output /path/to/packages/lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb
+  --output /path/to/packages/lilygo-ui-mesa-vc4_0.1.0_arm64.deb
 ```
 
 The package contains runtime libraries and documentation, not development
@@ -132,7 +178,7 @@ least `libc6 >= 2.38` and `libdrm2 >= 2.4.123`; additional dependency minima
 are recorded in the generated DEB. Build against the intended image's sysroot
 and inspect `dpkg-deb -f PACKAGE.deb Depends` before selecting an image base.
 
-For a DEB named `lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb`, the tool also writes:
+For a DEB named `lilygo-ui-mesa-vc4_0.1.0_arm64.deb`, the tool also writes:
 
 | File suffix | Contents |
 | --- | --- |
@@ -156,7 +202,7 @@ Arrange exclusive DRM access using the project's existing hardware-test
 workflow, then extract the candidate to a temporary directory:
 
 ```sh
-dpkg-deb -x lilygo-ui-mesa-vc4_26.2.0-2_arm64.deb /tmp/lilygo-mesa-candidate
+dpkg-deb -x lilygo-ui-mesa-vc4_0.1.0_arm64.deb /tmp/lilygo-mesa-candidate
 ```
 
 Run the test application with both library paths scoped to that process:
@@ -207,7 +253,7 @@ configuration. For this example, remove only
 `/etc/systemd/system/lilygo-ui-launcher.service.d/50-vc4-runtime.conf`, then run
 `systemctl daemon-reload` and restart the service.
 
-Record target tests against the exact DEB SHA-256. A packaging-revision change
+Record target tests against the exact DEB SHA-256. A package version change
 or successful host build is not evidence that the new DEB has been tested on
 the board.
 

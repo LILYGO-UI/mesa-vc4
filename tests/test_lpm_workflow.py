@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -29,8 +30,16 @@ class LpmWorkflowTests(unittest.TestCase):
         self.tools.mkdir(parents=True)
         self.tests = self.root / "tests"
         self.tests.mkdir()
-        for name in ("lpm-workflow.py", "mesa_vc4.py"):
+        for name in ("lpm-workflow.py", "mesa_vc4.py", "vc4_bootstrap.py"):
             shutil.copyfile(ROOT / "tools" / name, self.tools / name)
+        shutil.copyfile(ROOT / "lpm.toml", self.root / "lpm.toml")
+        # Make the CLI fixture independent of a host pip, network or actual Mesa
+        # dependencies. Exercise the real bootstrap separately in test_bootstrap.
+        (self.tools / "mako.py").touch()
+        (self.tools / "yaml.py").touch()
+        (self.tools / "packaging").mkdir()
+        (self.tools / "packaging/__init__.py").touch()
+        (self.tools / "packaging/version.py").touch()
         self.log = self.root / "build invocation.json"
         (self.tools / "build-mesa-vc4.py").write_text(textwrap.dedent("""\
             import json
@@ -51,8 +60,8 @@ class LpmWorkflowTests(unittest.TestCase):
         # These tests exercise machine configuration, independently of the
         # caller's local sysroot selection or custom Python module paths.
         self.env.pop("LILYGO_UI_MESA_SYSROOT", None)
-        self.env.pop("PYTHONPATH", None)
         self.env["VC4_TEST_BUILD_LOG"] = str(self.log)
+        self.env["PYTHONPATH"] = str(self.tools)
         self.cwd = Path(self.temp.name) / "unrelated working directory"
         self.cwd.mkdir()
 
@@ -90,18 +99,16 @@ class LpmWorkflowTests(unittest.TestCase):
         return root, list(root.iter("testcase"))
 
     def test_pack_uses_repo_relative_paths_and_shared_package_version(self):
-        self.config('sysroot = "local toolchain/sysroot"\n')
+        self.config(f'sysroot = "local toolchain/sysroot"\npython = {json.dumps(sys.executable)}\n')
+        (self.root / "lpm.toml").write_text(
+            'schema_version = 1\n[project]\nkind = "runtime"\npackage = "lilygo-ui-mesa-vc4"\nversion = "3.4.5"\n'
+        )
         result = self.pack()
         self.assert_success(result)
         options = self.options()
         self.assertEqual(options["--sysroot"], str(self.sysroot))
         self.assertEqual(options["--work-dir"], str(self.root / "build" / "mesa-vc4"))
-        identity = {}
-        exec((self.tools / "mesa_vc4.py").read_text(), identity)
-        expected = self.output / (
-            f"{identity['PACKAGE']}_{identity['PACKAGE_VERSION']}_"
-            f"{identity['ARCHITECTURE']}.deb"
-        )
+        expected = self.output / "lilygo-ui-mesa-vc4_3.4.5_arm64.deb"
         self.assertEqual(options["--output"], str(expected))
         self.assertEqual(options["--python"], sys.executable)
         self.assertNotIn("launcher", " ".join(options.values()).lower())
@@ -154,7 +161,7 @@ class LpmWorkflowTests(unittest.TestCase):
             self.assertEqual(options[f"--{name}"], str(binary_dir / name))
 
     def test_pack_preserves_bare_tool_command_for_path_lookup(self):
-        self.config('sysroot = "local toolchain/sysroot"\ncc = "custom-aarch64-gcc"\n')
+        self.config(f'python = {json.dumps(sys.executable)}\ncc = "custom-aarch64-gcc"\n')
         self.assert_success(self.pack())
         self.assertEqual(self.options()["--cc"], "custom-aarch64-gcc")
 
@@ -172,13 +179,35 @@ class LpmWorkflowTests(unittest.TestCase):
         for name in ("python", "meson", "ninja"):
             self.assertEqual(options[f"--{name}"], str(binary_dir / name))
 
-    def test_pack_missing_sysroot_explains_machine_configuration(self):
+    def test_pack_without_lpm_uses_managed_cm0_and_isolated_work_tree(self):
+        binary_dir = self.root / ".venv/bin"
+        binary_dir.mkdir(parents=True)
+        (binary_dir / "python").symlink_to(sys.executable)
+        for name in ("meson", "ninja"):
+            (binary_dir / name).touch(mode=0o755)
+        self.assert_success(self.pack())
+        options = self.options()
+        self.assertEqual(options["--cache-dir"], str(self.root / ".cache"))
+        self.assertEqual(options["--work-dir"], str(self.root / "build/mesa-vc4/cm0"))
+        self.assertNotIn("--sysroot", options)
+        self.assertFalse((self.root / ".lpm").exists())
+
+    def test_partial_config_overrides_only_specified_values(self):
+        self.config(f'jobs = 3\npython = {json.dumps(sys.executable)}\n')
+        self.assert_success(self.pack())
+        self.assertEqual(self.options()["--jobs"], "3")
+        self.assertNotIn("--sysroot", self.options())
+
+    def test_existing_output_stops_before_bootstrap(self):
+        self.output.mkdir()
+        project = tomllib.loads((self.root / "lpm.toml").read_text())["project"]
+        path = self.output / f"{project['package']}_{project['version']}_arm64.release.json"
+        path.write_text("preserve me")
         result = self.pack()
         self.assertNotEqual(result.returncode, 0)
-        message = (result.stdout + result.stderr).lower()
-        self.assertIn("sysroot", message)
-        self.assertIn("vc4.toml", message)
-        self.assertFalse(self.log.exists(), "Missing configuration must not invoke the build")
+        self.assertIn("lpm pack --output", result.stderr)
+        self.assertEqual(path.read_text(), "preserve me")
+        self.assertFalse(self.log.exists())
 
     def test_pack_rejects_invalid_machine_configuration_before_building(self):
         cases = (
@@ -198,7 +227,7 @@ class LpmWorkflowTests(unittest.TestCase):
                 self.assertFalse(self.log.exists(), "Invalid configuration invoked the build")
 
     def test_pack_returns_build_command_failure(self):
-        self.config('sysroot = "local toolchain/sysroot"\n')
+        self.config(f'python = {json.dumps(sys.executable)}\n')
         self.env["VC4_TEST_BUILD_EXIT"] = "17"
         result = self.pack()
         self.assertEqual(result.returncode, 17, result.stdout + result.stderr)

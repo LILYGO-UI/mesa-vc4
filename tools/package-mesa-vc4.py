@@ -162,7 +162,8 @@ are not shipped. Mesa 26.2.0 has no top-level COPYING file.
         shutil.copyfile(repository / "lpm.toml", docs / "lpm.toml")
         shutil.copyfile(repository / "requirements-build.txt", docs / "requirements-build.txt")
         (docs / "tools").mkdir()
-        for script in ("build-mesa-vc4.py", "package-mesa-vc4.py", "mesa_vc4.py", "lpm-workflow.py"):
+        for script in ("build-mesa-vc4.py", "package-mesa-vc4.py", "mesa_vc4.py", "lpm-workflow.py",
+                       "vc4_bootstrap.py"):
             shutil.copyfile(repository / "tools" / script, docs / "tools" / script)
         for record in [build.parent / "build-recipe.json", build / "meson-info/intro-buildoptions.json"]:
             if record.is_file():

@@ -1,7 +1,8 @@
-# Copy to .lpm/vc4.toml and use paths available on your build machine.
-# Relative paths are resolved from the repository root.
-sysroot = "/path/to/aarch64-sysroot"
-work_dir = "build/mesa-vc4"
+# Optional: copy to .lpm/vc4.toml and uncomment only the overrides you need.
+# Relative paths start at the repository root. Without sysroot, LPM prepares
+# the pinned CM0 BSP and matching zlib development files under .cache/.
+# sysroot = "/path/to/aarch64-sysroot"
+# work_dir = "build/mesa-vc4"
 # source_archive = "/path/to/mesa-26.2.0.tar.xz"
 # python = ".venv/bin/python"
 # meson = ".venv/bin/meson"
